@@ -50,3 +50,5 @@
 ### 🔗 **API 명세서**
 
 [시간표 편성·확정 및 날짜별 보결·교환 API](docs/m3-frontend-api.md)
+
+- [AWS CDK 인프라와 첫 배포](infra/cdk/README.md)
