@@ -1,5 +1,6 @@
 package com.rssolplan.edu.domain.schedule.operations;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.rssolplan.edu.domain.school.SchoolUser;
 import com.rssolplan.edu.global.exception.*;
 import java.time.LocalDate;
@@ -54,7 +55,12 @@ public class ChangeService {
             Long secondId,
             Long secondRev,
             String state,
-            long rev) {}
+            long rev,
+            @JsonInclude(JsonInclude.Include.NON_NULL) CoverHistory.Counts coverCounts) {
+        Change withCoverCounts(CoverHistory.Counts counts) {
+            return new Change(id, termId, kind, requester, responder, firstId, firstRev, secondId, secondRev, state, rev, counts);
+        }
+    }
 
     public record Approval(
             @NotNull @PositiveOrZero Long expectedRequestRev,
@@ -68,6 +74,7 @@ public class ChangeService {
     private final DatedLessons lessons;
     private final JdbcTemplate db;
     private final ScheduleJson json;
+    private final CoverHistory coverHistory;
     private static final org.springframework.jdbc.core.RowMapper<Change> MAPPER =
             (r, n) ->
                     new Change(
@@ -81,7 +88,7 @@ public class ChangeService {
                             r.getObject("second_id", Long.class),
                             r.getObject("second_rev", Long.class),
                             r.getString("state"),
-                            r.getLong("rev"));
+                            r.getLong("rev"), null);
 
     Change get(long term, long id) {
         return db
@@ -91,12 +98,17 @@ public class ChangeService {
                 .orElseThrow(() -> new NotFoundException("신청이 없습니다."));
     }
 
+    @Transactional(readOnly = true)
     public List<Change> list(long user, long term) {
-        access.schoolOfTerm(user, term, false);
+        long school = access.schoolOfTerm(user, term, false);
         var me = access.member(user, false);
-        if (me.getPosition() == SchoolUser.Position.ADMIN)
-            return db.query(
-                    "select * from lesson_change where term_id=? order by id desc", MAPPER, term);
+        if (me.getPosition() == SchoolUser.Position.ADMIN) {
+            var changes = db.query("select * from lesson_change where term_id=? order by id desc", MAPPER, term);
+            if (changes.stream().noneMatch(c -> c.kind.equals("SUBSTITUTE") && c.state.equals("ACCEPTED")))
+                return changes;
+            var counts = coverHistory.directApplicants(school, term);
+            return changes.stream().map(c -> counts.containsKey(c.id) ? c.withCoverCounts(counts.get(c.id)) : c).toList();
+        }
         long teachingId = actorId(me);
         return db.query(
                 "select * from lesson_change where term_id=? and (requester=? or responder=?) order"

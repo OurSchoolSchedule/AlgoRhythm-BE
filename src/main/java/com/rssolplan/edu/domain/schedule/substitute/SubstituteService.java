@@ -29,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -48,6 +49,7 @@ public class SubstituteService {
     private final LegacyApprovalGuard guard;
     private final ChangeService approvals;
     private final DatedLessons dated;
+    private final CoverHistory coverHistory;
     private final JdbcTemplate db;
 
     // 교감/교장: 보결 요청 생성
@@ -307,11 +309,14 @@ public class SubstituteService {
                 .filter(request -> admin || invited(request, member, teachingId))
                 .toList();
         if (visible.isEmpty()) return List.of();
-        var responses = responseRepo.findBySubstituteRequest_IdIn(visible.stream().map(SubstituteRequest::getId).toList())
+        var visibleResponses = responseRepo.findBySubstituteRequest_IdIn(visible.stream().map(SubstituteRequest::getId).toList())
                 .stream().filter(r -> admin ? r.getSubstituteRequest().getOwner().getId().equals(member.getId())
                         : r.getCandidate().getId().equals(teachingId) || r.getCandidate().getId().equals(member.getId()))
-                .collect(Collectors.groupingBy(r -> r.getSubstituteRequest().getId(),
-                        Collectors.mapping(SubstituteResponseDetail::from, Collectors.toList())));
+                .toList();
+        Map<Long, CoverHistory.Counts> counts = admin && substituteStatus == SubstituteStatus.OPEN && !visibleResponses.isEmpty()
+                ? coverHistory.publicApplicants(schoolId, member.getId()) : Map.of();
+        var responses = visibleResponses.stream().collect(Collectors.groupingBy(r -> r.getSubstituteRequest().getId(),
+                Collectors.mapping(r -> SubstituteResponseDetail.from(r, counts.get(r.getId())), Collectors.toList())));
         return visible.stream().map(r -> SubstituteRequestDetail.from(r, responses.getOrDefault(r.getId(), List.of()),
                 admin && r.getOwner().getId().equals(member.getId()) && r.getDatedLessonId() != null
                         && r.getStatus() == SubstituteStatus.OPEN)).toList();
