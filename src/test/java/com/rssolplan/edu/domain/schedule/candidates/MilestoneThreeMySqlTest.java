@@ -868,6 +868,72 @@ class MilestoneThreeMySqlTest {
         var parallel = legacy.create(admin, new SubstituteCreateRequest(school + 1, monday, "다른 학급"));
         assertThat(legacy.getRequests(owner, "OPEN")).extracting("id").contains(parallel.id());
         assertThat(legacy.getRequests(login, "OPEN")).isEmpty();
+
+        // Older approvals can carry the login membership instead of its linked teaching ID.
+        db.update("update substitute_responses set candidate_id=? where id=?", login, accepted.responseId());
+        var later = legacy.create(admin, new SubstituteCreateRequest(school, monday.plusWeeks(1), "다음 주"));
+        legacy.respond(login, later.id(), accept);
+        assertThat(legacy.getRequests(admin, "OPEN")).filteredOn(r -> r.id().equals(later.id())).singleElement()
+                .satisfies(r -> assertThat(r.responses()).singleElement().extracting(SubstituteResponseDetail::coverCounts)
+                        .isEqualTo(new CoverHistory.Counts(1, null)));
+    }
+
+    @Test
+    void coverCountsCombineBothApprovalFlowsAndUseTheRequestedLessonsSchoolTerm() {
+        long volunteer = school + 5, newcomer = school + 6;
+        var accept = new SubstituteRespondRequest("ACCEPT");
+        var approve = new SubstituteApprovalRequest("APPROVE");
+        publication.term(admin, new PublicationService.NewTerm(2026, 1, monday.minusWeeks(30), monday.minusWeeks(16)));
+        db.update("update school_user set hire_date=? where id=?", monday, newcomer);
+        String weeklySlot = """
+                insert into timetable(id,school_id,academic_year,semester,school_class_id,period_setting_id,
+                    day_of_week,subject_id,teacher_id) values(?,?,?,?,?,?,'MON',?,?)
+                """;
+        db.update(weeklySlot, school, school, 2026, 1, school, school, school, school + 2);
+        var old = legacy.create(admin, new SubstituteCreateRequest(school, monday.minusWeeks(20), "지난 학기"));
+        var oldResponse = legacy.respond(volunteer, old.id(), accept);
+        legacy.approve(admin, oldResponse.responseId(), approve);
+
+        var week = publish();
+        var row = week.get(0);
+        var recruitment = legacy.create(admin, new SubstituteCreateRequest(null, monday, "공개 모집", term, row.id(), row.rev()));
+        var selected = legacy.respond(volunteer, recruitment.id(), accept);
+        legacy.respond(newcomer, recruitment.id(), accept);
+        assertThat(legacy.getRequests(admin, "OPEN").get(0).responses())
+                .extracting(SubstituteResponseDetail::candidateSchoolUserId, SubstituteResponseDetail::coverCounts)
+                .containsExactlyInAnyOrder(tuple(volunteer, new CoverHistory.Counts(0, 1L)),
+                        tuple(newcomer, new CoverHistory.Counts(0, null)));
+        assertThat(legacy.getRequests(volunteer, "OPEN").get(0).responses()).singleElement()
+                .satisfies(r -> assertThat(r.coverCounts()).isNull());
+
+        var key = UUID.randomUUID();
+        legacy.approve(admin, selected.responseId(), approve, key);
+        legacy.approve(admin, selected.responseId(), approve, key);
+        var direct = cover(week.get(1), volunteer);
+        assertThat(changes.list(admin, term)).filteredOn(c -> c.id() == direct.id()).singleElement()
+                .extracting(Change::coverCounts).isEqualTo(new CoverHistory.Counts(1, 1L));
+        assertThat(changes.list(volunteer, term)).allMatch(c -> c.coverCounts() == null);
+        approve(admin, direct, UUID.randomUUID());
+
+        // For 2027-1 the immediately preceding term is 2026-2, independent of today's date.
+        LocalDate nextStart = monday.plusWeeks(16);
+        publication.term(admin, new PublicationService.NewTerm(2027, 1, nextStart, nextStart.plusWeeks(2)));
+        db.update(weeklySlot, school + 1, school, 2027, 1, school, school, school, school + 2);
+        var next = legacy.create(admin, new SubstituteCreateRequest(school + 1, nextStart, "다음 학기"));
+        legacy.respond(volunteer, next.id(), accept);
+        legacy.respond(newcomer, next.id(), accept);
+        assertThat(legacy.getRequests(admin, "OPEN").get(0).responses())
+                .extracting(SubstituteResponseDetail::candidateSchoolUserId, SubstituteResponseDetail::coverCounts)
+                .containsExactlyInAnyOrder(tuple(volunteer, new CoverHistory.Counts(0, 2L)),
+                        tuple(newcomer, new CoverHistory.Counts(0, 0L)));
+
+        var reassigned = cover(lessons.get(term, row.id()), newcomer);
+        approve(admin, reassigned, UUID.randomUUID());
+        db.update("update dated_lesson set actual=json_set(actual,'$.cancelled',true) where id=?", week.get(1).id());
+        assertThat(legacy.getRequests(admin, "OPEN").get(0).responses())
+                .extracting(SubstituteResponseDetail::candidateSchoolUserId, SubstituteResponseDetail::coverCounts)
+                .containsExactlyInAnyOrder(tuple(volunteer, new CoverHistory.Counts(0, 0L)),
+                        tuple(newcomer, new CoverHistory.Counts(0, 1L)));
     }
 
     @Test

@@ -43,9 +43,9 @@ public class DatedLessons {
 
     public record Edit(Lesson before, Lesson after) {}
 
-    private static final String SELECT =
+    static final String EFFECTIVE_ROWS =
             """
-select d.*,w.class_id,w.subject_id,w.version_id,v.term_id from dated_lesson d
+from dated_lesson d
 join weekly_lesson w on w.id=d.origin_id join schedule_version v on v.id=w.version_id
 join timetable_set t on t.id=v.term_id
 where d.teaching_date between t.start_date and t.end_date
@@ -56,7 +56,7 @@ and v.id=(select av.id from schedule_version av where av.term_id=v.term_id and a
 
     private List<Lesson> find(String filter, Object... args) {
         return db.query(
-                SELECT + filter,
+                "select d.*,w.class_id,w.subject_id,w.version_id,v.term_id " + EFFECTIVE_ROWS + filter,
                 (r, n) ->
                         new Lesson(
                                 r.getLong("id"),
